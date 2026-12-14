@@ -21,7 +21,7 @@
 
 ## Install
 
-Requirements: DSH ≥ `0.2.1-rc.2`, Node ≥ 22, and a TeX distribution providing `xelatex`, `bibtex`, `pdftoppm`, `pdfinfo`, `pdftotext`, `synctex` (MiKTeX / TeX Live / MacTeX). Chinese fonts come from the OS; on a machine with none, the build falls back to TeX's bundled Fandol fonts.
+Requirements: DSH ≥ `0.2.1-rc.2`, Node ≥ 22, and a TeX distribution providing `xelatex`, `bibtex`, `pdftoppm`, `pdfinfo`, `pdftotext`, `synctex` (MiKTeX / TeX Live / MacTeX). The standard MiKTeX and TeX Live install locations are detected even when their `bin` directory is not on PATH. Chinese fonts come from the OS; on a machine with none, the build falls back to TeX's bundled Fandol fonts.
 
 ```bash
 git clone https://github.com/torfqy/dsh-paper-mode.git

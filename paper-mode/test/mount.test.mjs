@@ -46,8 +46,25 @@ const PROJECT = {
   ],
   toolchain: { xelatex: true, pdftoppm: true },
 }
+const OTHER = {
+  root: 'D:\\papers\\other',
+  name: 'other',
+  main: 'main.tex',
+  files: [{ path: 'main.tex', size: 100, mtime: 1 }],
+  toolchain: { xelatex: true, pdftoppm: true },
+}
 const SOURCE = '\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n'
 let buildCounter = 0
+/** When set, a build of PROJECT waits this long and honours abort. */
+let slowDemo = false
+
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(new Error('AbortError')); return }
+    const timer = setTimeout(resolve, ms)
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('AbortError')) }, { once: true })
+  })
+}
 
 function respond(payload) {
   return { ok: true, status: 200, json: async () => payload }
@@ -57,7 +74,10 @@ globalThis.fetch = async (url, init) => {
   const route = new URL(url).pathname.replace('/api/dsh-paper', '')
   const body = init && init.body ? JSON.parse(init.body) : {}
   calls.push({ route, body })
-  if (route === '/open') return respond({ ok: true, project: PROJECT })
+  if (route === '/open') {
+    const root = String(body.root || '')
+    return respond({ ok: true, project: root.includes('other') ? OTHER : PROJECT })
+  }
   if (route === '/file/read') return respond({ ok: true, text: SOURCE })
   if (route === '/file/write') return respond({ ok: true, savedAt: Date.now() })
   if (route === '/sync/view') {
@@ -78,6 +98,7 @@ globalThis.fetch = async (url, init) => {
     })
   }
   if (route === '/build') {
+    if (slowDemo && String(body.root || '').includes('demo')) await delay(400, init && init.signal)
     buildCounter += 1
     const revision = `rev${buildCounter}`
     const page = {
@@ -205,6 +226,24 @@ await act(async () => {
 })
 window.getSelection = originalSelection
 check('PDF selection reaches the composer', text().includes('已选中排版里的') || text().includes('characters selected in the PDF'))
+
+// switching projects must cancel the old build instead of queueing forever
+slowDemo = true
+const originalPrompt = window.prompt
+window.prompt = () => 'D:\\papers\\other'
+await click(/编译|Build/)
+const buildsBeforeSwitch = calls.filter((c) => c.route === '/build').length
+await click(/^Open$|^打开$/)
+await act(async () => { await sleep(900) })
+window.prompt = originalPrompt
+slowDemo = false
+const switchedBuilds = calls.filter((c) => c.route === '/build').slice(buildsBeforeSwitch)
+check('switching projects builds the new project', switchedBuilds.some((c) => String(c.body.root || '').includes('other')))
+check('the old project is not rebuilt after the switch',
+  !switchedBuilds.some((c) => String(c.body.root || '').includes('demo')))
+check('the page now shows the new project', text().includes('other'))
+const buildButton = buttons().find((b) => /Build|编译/.test(b.textContent || ''))
+check('the build button is no longer stuck busy', Boolean(buildButton) && !buildButton.disabled)
 
 // source -> PDF: moving the caret asks SyncTeX where that line sits
 const codeArea = container.querySelector('textarea')

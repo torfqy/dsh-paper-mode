@@ -63,7 +63,7 @@ Paper Mode 把这两件事压进同一屏：
 
 - **DSH** ≥ `0.2.1-rc.2`
 - **Node.js** ≥ 22
-- **TeX**：需要 `xelatex`、`bibtex`、`pdftoppm`、`pdfinfo`、`pdftotext`、`synctex`
+- **TeX**：需要 `xelatex`、`bibtex`、`pdftoppm`、`pdfinfo`、`pdftotext`、`synctex`。没有在 PATH 里也没关系——插件会自动去找 MiKTeX 和 TeX Live 的默认安装目录；装在别处时把它的 `bin` 加进 PATH。
   - Windows：MiKTeX 或 TeX Live
   - macOS：MacTeX
   - Linux：`texlive-xetex` + `texlive-lang-chinese` + `poppler-utils`

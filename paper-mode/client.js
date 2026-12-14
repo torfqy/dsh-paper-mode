@@ -65,6 +65,8 @@ window.__ModuleLoader__.load({
 
     /** One JSON request against the Host half. */
     async function post(route, body, signal) {
+      // Never send a request whose owner has already been superseded.
+      if (signal && signal.aborted) throw new Error('aborted')
       const response = await fetch(api(route), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -701,6 +703,8 @@ window.__ModuleLoader__.load({
       const highlightTimer = useRef(null)
       const pendingBuild = useRef(false)
       const busyRef = useRef(false)
+      const buildAbort = useRef(null)
+      const buildRef = useRef(null)
 
       const editorWidth = layout.editor === 0 ? 0 : (layout.editor || 340)
       const chatWidth = layout.chat || 350
@@ -775,6 +779,18 @@ window.__ModuleLoader__.load({
 
       /** Adopt a project description returned by the Host. */
       const adopt = useCallback(async (description) => {
+        // A build of the previous project may still be in flight: invalidate it,
+        // abort its requests and clear the queue, or the new project would wait
+        // behind it forever.
+        buildToken.current += 1
+        if (buildAbort.current) {
+          try { buildAbort.current.abort() } catch { /* already settled */ }
+          buildAbort.current = null
+        }
+        busyRef.current = false
+        pendingBuild.current = false
+        lastBuilt.current = ''
+        if (buildTimer.current) window.clearTimeout(buildTimer.current)
         setProject(description)
         setBuffers({})
         setSaved({})
@@ -785,6 +801,18 @@ window.__ModuleLoader__.load({
         setPhase('idle')
         setNotice('')
         try { localStorage.setItem(LS_ROOT, description.root) } catch { /* quota */ }
+        const toolchain = description.toolchain || {}
+        if (toolchain.xelatex === false) {
+          toast(t(
+            '找不到 xelatex：请安装 MiKTeX 或 TeX Live（默认安装位置会被自动发现，装在别处请把 bin 目录加入 PATH）',
+            'xelatex not found: install MiKTeX or TeX Live (default locations are detected automatically; otherwise put its bin directory on PATH)',
+          ), 'error')
+        } else if (toolchain.pdftoppm === false || toolchain.pdftotext === false || toolchain.synctex === false) {
+          toast(t(
+            '部分 TeX 工具缺失：页面图片、文字选中或双向定位可能不工作（需要 poppler 与 synctex）',
+            'Some TeX tools are missing: page images, text selection or SyncTeX may not work (poppler and synctex are needed)',
+          ), 'error')
+        }
         try {
           const result = await post('/file/read', { root: description.root, path: description.main })
           setSaved({ [description.main]: result.text })
@@ -891,7 +919,7 @@ window.__ModuleLoader__.load({
           cjk: settings.cjk,
           dpi: settings.dpi,
         }
-        const fingerprint = JSON.stringify({ main, files, options, zh: settings.zhOn })
+        const fingerprint = JSON.stringify({ root: project.root, main, files, options, zh: settings.zhOn })
         if (!force && lastBuilt.current === fingerprint && en && en.rev) return
         if (busyRef.current) {
           pendingBuild.current = true
@@ -901,6 +929,8 @@ window.__ModuleLoader__.load({
         busyRef.current = true
         buildToken.current += 1
         const token = buildToken.current
+        const controller = new AbortController()
+        buildAbort.current = controller
         lastBuilt.current = fingerprint
         const startedAt = Date.now()
 
@@ -911,7 +941,7 @@ window.__ModuleLoader__.load({
           // English first; the Chinese request starts a beat later so the two
           // LaTeX runs do not fight over the same TeX installation, while its
           // translation phase (network bound) still overlaps the English build.
-          const english = post('/build', { root: project.root, main, files, mode: 'en', options })
+          const english = post('/build', { root: project.root, main, files, mode: 'en', options }, controller.signal)
             .then((first) => {
               if (buildToken.current !== token) return first
               if (first.en) setEn(first.en)
@@ -927,7 +957,7 @@ window.__ModuleLoader__.load({
 
           const chinese = settings.zhOn
             ? new Promise((resolve) => window.setTimeout(resolve, 550))
-              .then(() => post('/build', { root: project.root, main, files, mode: 'zh', options }))
+              .then(() => post('/build', { root: project.root, main, files, mode: 'zh', options }, controller.signal))
               .then((second) => {
                 if (buildToken.current !== token) return second
                 if (second.zh) setZh(second.zh)
@@ -979,13 +1009,21 @@ window.__ModuleLoader__.load({
             toast(t(`排版失败：${error.message}`, `Build failed: ${error.message}`), 'error')
           }
         } finally {
-          busyRef.current = false
-          if (pendingBuild.current) {
-            pendingBuild.current = false
-            window.setTimeout(() => build(true), 30)
+          // A superseded build must not touch the queue state of the current one.
+          if (buildToken.current === token) {
+            busyRef.current = false
+            buildAbort.current = null
+            if (pendingBuild.current) {
+              pendingBuild.current = false
+              // Call through a ref: the queued run must use the *current*
+              // project and buffers, not the ones captured by this old run.
+              window.setTimeout(() => { if (buildRef.current) buildRef.current(true) }, 30)
+            }
           }
         }
       }, [project, file, mainFile, buffers, en, toast, settings.compiler, settings.haltOnError, settings.singlePass, settings.bib, settings.cjk, settings.dpi, settings.zhOn])
+
+      useEffect(() => { buildRef.current = build }, [build])
 
       /** Debounced autosave + rebuild while typing. */
       useEffect(() => {

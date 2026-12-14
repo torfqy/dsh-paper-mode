@@ -13,7 +13,7 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -71,8 +71,8 @@ function tool(name) {
   const hit = toolPaths.get(name)
   if (hit) return hit
   const exts = process.platform === 'win32' ? ['.exe', ''] : ['']
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = path.join(dir, name + ext)
       if (existsSync(candidate)) {
@@ -81,8 +81,42 @@ function tool(name) {
       }
     }
   }
-  toolPaths.set(name, name)
+  // The Host may start without the TeX bin directory on PATH (a MiKTeX update
+  // moves it, a service launcher drops it). Fall back to the standard places.
+  for (const dir of texInstallDirs()) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext)
+      if (existsSync(candidate)) {
+        toolPaths.set(name, candidate)
+        return candidate
+      }
+    }
+  }
   return name
+}
+
+/** Usual TeX installation directories, checked when PATH has no answer. */
+function texInstallDirs() {
+  const dirs = []
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
+    dirs.push(path.join(local, 'Programs', 'MiKTeX', 'miktex', 'bin', 'x64'))
+    dirs.push('C:/Program Files/MiKTeX/miktex/bin/x64')
+    dirs.push('C:/Program Files (x86)/MiKTeX/miktex/bin/x64')
+    dirs.push(path.join(os.homedir(), 'AppData', 'Roaming', 'MiKTeX', 'miktex', 'bin', 'x64'))
+    for (const root of ['C:/texlive', 'D:/texlive']) {
+      try {
+        for (const release of readdirSync(root)) dirs.push(path.join(root, release, 'bin', 'windows'))
+      } catch {
+        /* no TeX Live there */
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    dirs.push('/Library/TeX/texbin', '/usr/local/bin', '/opt/homebrew/bin')
+  } else {
+    dirs.push('/usr/bin', '/usr/local/bin')
+  }
+  return dirs
 }
 
 /**
@@ -229,7 +263,13 @@ async function describeProject(rootPath, preferred) {
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
     toolchain: {
       xelatex: existsSync(tool('xelatex')),
+      pdflatex: existsSync(tool('pdflatex')),
+      lualatex: existsSync(tool('lualatex')),
+      bibtex: existsSync(tool('bibtex')),
       pdftoppm: existsSync(tool('pdftoppm')),
+      pdfinfo: existsSync(tool('pdfinfo')),
+      pdftotext: existsSync(tool('pdftotext')),
+      synctex: existsSync(tool('synctex')),
     },
   }
 }
@@ -356,6 +396,12 @@ const COMPILERS = new Set(['xelatex', 'pdflatex', 'lualatex'])
 async function typeset(dir, main, options = {}) {
   const compiler = COMPILERS.has(options.compiler) ? options.compiler : 'xelatex'
   const binary = tool(compiler)
+  if (!existsSync(binary)) {
+    throw new PaperError(
+      `找不到编译器 ${compiler}：请安装 MiKTeX 或 TeX Live，并确认它的 bin 目录在 PATH 里（也可以直接装到默认位置，插件会自动查找）`,
+      'missing-compiler',
+    )
+  }
   const stem = path.basename(main, '.tex')
   const pdf = path.join(dir, `${stem}.pdf`)
   const args = ['-interaction=nonstopmode', '-file-line-error', options.synctex === false ? '-synctex=0' : '-synctex=1']
