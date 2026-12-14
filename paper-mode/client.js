@@ -368,7 +368,7 @@ window.__ModuleLoader__.load({
      * layer aligned to it. The overlay is what makes a PDF page behave like a
      * document — drag to select, double-click a word, Ctrl+C to copy.
      */
-    function PageView({ rev, index, zoom, total, onSelectText, onLookup, highlight }) {
+    function PageView({ rev, index, zoom, total, onSelectText, onLookup, highlight, epoch, onImageError }) {
       const [layout, setLayout] = useState(null)
       const [width, setWidth] = useState(0)
       const wrapRef = useRef(null)
@@ -444,7 +444,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dshpm-pagebox', ref: wrapRef },
           h('img', {
             className: 'dshpm-page',
-            src: `${api('/asset')}?rev=${rev}&i=${index}`,
+            src: `${api('/asset')}?rev=${rev}&i=${index}${epoch ? `&e=${epoch}` : ''}`,
+            onError: () => { if (onImageError) onImageError(rev, index) },
             alt: `page ${index + 1}`,
             draggable: false,
           }),
@@ -480,7 +481,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One page column: rasterised pages of a finished build. */
-    function PdfPane({ build, zoom, scrollRef, onScroll, busy, emptyTitle, emptyHint, onSelectText, onLookup, highlight }) {
+    function PdfPane({ build, zoom, scrollRef, onScroll, busy, emptyTitle, emptyHint, onSelectText, onLookup, highlight, epoch, onImageError }) {
       const pages = build && build.rev ? Array.from({ length: build.pageCount || 0 }, (_, index) => index) : []
       const selectable = !(build && build.selectable === false)
       return h('div', { className: 'dshpm-pane', style: { flex: '1 1 0' } },
@@ -495,6 +496,8 @@ window.__ModuleLoader__.load({
               onSelectText,
               onLookup,
               highlight,
+              epoch,
+              onImageError,
             })))
           : h('div', { className: 'dshpm-loading' },
             busy ? h(React.Fragment, null,
@@ -682,6 +685,8 @@ window.__ModuleLoader__.load({
       const [settingsOpen, setSettingsOpen] = useState(false)
       const settingsRef = useRef(null)
       const [pdfSelection, setPdfSelection] = useState('')
+      const [assetEpoch, setAssetEpoch] = useState(0)
+      const repaired = useRef('')
       const [highlight, setHighlight] = useState(null)
       const [pendingJump, setPendingJump] = useState(null)
       const pdfSelectionRef = useRef('')
@@ -1141,6 +1146,14 @@ window.__ModuleLoader__.load({
         }, 260)
       }, [settings.follow, en, file, flashBox])
 
+      /** A page image failed: re-request it once, then rebuild if it is still gone. */
+      const handleImageError = useCallback((rev) => {
+        if (repaired.current === rev) return
+        repaired.current = rev
+        setAssetEpoch((value) => value + 1)
+        window.setTimeout(() => build(true), 50)
+      }, [build])
+
       /** Send one assistant turn. */
       const send = useCallback(async (prompt) => {
         if (!project || chatBusy) return
@@ -1366,6 +1379,8 @@ window.__ModuleLoader__.load({
               onSelectText: (text) => { pdfSelectionRef.current = text; setPdfSelection(text) },
               onLookup: (page, x, y) => lookupFromPdf(en && en.rev, page, x, y),
               highlight,
+              epoch: assetEpoch,
+              onImageError: handleImageError,
               busy: phase === 'en',
               emptyTitle: t('还没有排版结果', 'Nothing typeset yet'),
               emptyHint: t('点「编译」或直接开始打字，英文排版会出现在这里。', 'Press Build or start typing — the English pages appear here.'),
@@ -1394,6 +1409,8 @@ window.__ModuleLoader__.load({
               onScroll: () => mirrorScroll(zhRef, enRef),
               onSelectText: (text) => { pdfSelectionRef.current = text; setPdfSelection(text) },
               onLookup: (page, x, y) => lookupFromPdf(zh && zh.rev, page, x, y),
+              epoch: assetEpoch,
+              onImageError: handleImageError,
               busy: phase === 'zh',
               emptyTitle: t('还没有中文版本', 'No Chinese twin yet'),
               emptyHint: t('第一次编译会逐段翻译并重新排版，需要十几秒；之后只翻译改动过的段落。', 'The first build translates every paragraph and re-typesets — usually ten to twenty seconds. Later builds only redo changed paragraphs.'),

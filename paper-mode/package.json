@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-paper-mode",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Paper Mode: an Overleaf-style LaTeX workbench inside the DeepSeek Harness Web GUI, with a live bilingual (EN/ZH) typeset twin, bidirectional SyncTeX navigation, selectable PDF pages and a paper-aware assistant.",

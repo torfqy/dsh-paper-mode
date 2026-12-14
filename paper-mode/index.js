@@ -795,9 +795,13 @@ async function buildProject({ root, main, overrides, mode, ctx, compile }) {
   const publish = async (kind, result, meta) => {
     const { rev, pages, bytes } = await inspectPdf(result.pdf)
     const assetKey = `${rev}@${dpi}`
-    const known = revisions.get(assetKey)
-    if (known) return { ...known, ...meta }
     const pageDir = path.join(workDir, 'pages', assetKey)
+    const known = revisions.get(assetKey)
+    // A remembered revision is only usable while its PNGs are still on disk;
+    // %TEMP% can be cleaned behind our back while the process keeps running.
+    const alive = known && known.pageFiles && known.pageFiles.length
+      && existsSync(path.join(pageDir, known.pageFiles[0]))
+    if (alive) return { ...known, ...meta }
     let pageFiles = existsSync(pageDir) ? await listPages(pageDir) : []
     if (!pageFiles.length) pageFiles = await rasterize(result.pdf, pageDir, pages, dpi)
     return remember({
@@ -889,7 +893,8 @@ async function buildProject({ root, main, overrides, mode, ctx, compile }) {
 function isPublished(result) {
   if (!result || !result.rev) return false
   const entry = revisions.get(result.rev)
-  return Boolean(entry && entry.pageFiles && entry.pageFiles.length && entry.pdf && existsSync(entry.pdf))
+  if (!entry || !entry.pageFiles || !entry.pageFiles.length || !entry.pdf || !existsSync(entry.pdf)) return false
+  return existsSync(path.join(entry.pageDir, entry.pageFiles[0]))
 }
 
 /**
@@ -1073,7 +1078,14 @@ function sendJson(res, status, body) {
 
 /** Write one binary answer. */
 async function sendFile(res, file, contentType) {
-  const bytes = await fs.readFile(file)
+  // A freshly written PNG can be briefly locked by antivirus on Windows.
+  let bytes
+  try {
+    bytes = await fs.readFile(file)
+  } catch (first) {
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    bytes = await fs.readFile(file).catch(() => { throw first })
+  }
   res.writeHead(200, {
     'content-type': contentType,
     'cache-control': 'private, max-age=3600',
@@ -1252,7 +1264,25 @@ export function apply(ctx) {
         if (route === '/asset' && req.method === 'GET') {
           const entry = revisions.get(url.searchParams.get('rev') || '')
           const index = Number(url.searchParams.get('i') || '0')
-          if (!entry || !entry.pageFiles[index]) { res.writeHead(404); res.end('no such page'); return }
+          const missing = (one) => !one || !existsSync(path.join(entry.pageDir, one))
+          if (entry && missing(entry.pageFiles[index]) && entry.pdf && existsSync(entry.pdf)) {
+            // Rasterised pages can vanish (temp cleaner, manual cleanup) while
+            // the revision is still remembered; rebuild them from the PDF.
+            if (!entry.repairing) {
+              entry.repairing = true
+              try {
+                const dpi = Number(String(entry.rev).split('@')[1]) || PAGE_DPI
+                entry.pageFiles = await rasterize(entry.pdf, entry.pageDir, entry.pages, dpi)
+              } finally {
+                entry.repairing = false
+              }
+            }
+          }
+          if (!entry || !entry.pageFiles[index]) {
+            res.writeHead(404, { 'cache-control': 'no-store' })
+            res.end('no such page')
+            return
+          }
           await sendFile(res, path.join(entry.pageDir, entry.pageFiles[index]), 'image/png')
           return
         }
@@ -1441,8 +1471,17 @@ export function apply(ctx) {
         sendJson(res, 404, { ok: false, error: `未知接口：${route}` })
       } catch (error) {
         const message = String((error && error.message) || error)
-        if (!res.headersSent) sendJson(res, 200, { ok: false, error: message, code: error && error.code })
-        else { try { res.end() } catch { /* closed */ } }
+        if (!res.headersSent) {
+          const binary = route === '/asset' || route === '/pdf' || route === '/text'
+          if (binary) {
+            res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+            res.end(message)
+          } else {
+            sendJson(res, 200, { ok: false, error: message, code: error && error.code })
+          }
+        } else {
+          try { res.end() } catch { /* closed */ }
+        }
       }
     },
   }))

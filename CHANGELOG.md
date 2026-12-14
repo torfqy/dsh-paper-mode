@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- Fix blank/broken page images after a cached build: a remembered revision is only reused
+  while its PNGs are still on disk, and a missing page is re-rasterised on demand from the
+  PDF instead of answering 404.
+- Asset requests that fail now return a 5xx text response (with `no-store`) instead of a
+  200 JSON body, and a read that hits a transient Windows file lock is retried once.
+- The page retries a failed image once with a cache-busting query and then forces a rebuild.
+
 ## 0.1.1
 
 - TeX binaries are now found even when the Host starts without the TeX bin directory on
